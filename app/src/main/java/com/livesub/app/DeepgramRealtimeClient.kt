@@ -17,7 +17,7 @@ class DeepgramRealtimeClient(
     private val sourceLangCode: String,
     private val sampleRate: Int,
     private val onConnected: () -> Unit,
-    private val onTranscript: (text: String, isFinal: Boolean, detectedLang: String?) -> Unit,
+    private val onTranscript: (text: String, isFinal: Boolean, speechFinal: Boolean, detectedLang: String?) -> Unit,
     private val onError: (message: String, fatal: Boolean) -> Unit,
     private val onClosed: (reason: String) -> Unit
 ) {
@@ -42,7 +42,7 @@ class DeepgramRealtimeClient(
             "&interim_results=true" +
             "&punctuate=true" +
             "&smart_format=true" +
-            "&endpointing=400"
+            "&endpointing=900"
 
         val url = if (sourceLangCode == "auto") {
             "$baseUrl&model=nova-3&language=multi"
@@ -75,8 +75,8 @@ class DeepgramRealtimeClient(
                     val json = JSONObject(text)
                     if (json.optString("type") != "Results") return
 
-                    val isFinal = json.optBoolean("is_final", false) ||
-                        json.optBoolean("speech_final", false)
+                    val isFinal = json.optBoolean("is_final", false)
+                    val speechFinal = json.optBoolean("speech_final", false)
                     val channel = json.optJSONObject("channel") ?: return
                     val alternatives = channel.optJSONArray("alternatives") ?: return
                     if (alternatives.length() == 0) return
@@ -92,7 +92,7 @@ class DeepgramRealtimeClient(
                         ?: channel.optString("detected_language", "").takeIf { it.isNotBlank() }
                     val detectedLang = detectedRaw?.let { LangCatalog.normalizeCode(it) }
 
-                    onTranscript(transcript, isFinal, detectedLang)
+                    onTranscript(transcript, isFinal, speechFinal, detectedLang)
                 } catch (_: Exception) {
                 }
             }

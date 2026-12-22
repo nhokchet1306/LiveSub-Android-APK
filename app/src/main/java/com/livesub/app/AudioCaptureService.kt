@@ -235,6 +235,9 @@ class AudioCaptureService : Service() {
         val buf = ShortArray(2048)
         var lastPartial = ""
         var lastPartialMs = 0L
+        var committedSentence = ""
+        var sentenceEnded = false
+        var lastActivityMs = 0L
         val useInternal = prefs.audioSource == Prefs.AUDIO_INTERNAL
         var heardAudioYet = false
         var zeroAudioFrames = 0
@@ -265,22 +268,41 @@ class AudioCaptureService : Service() {
                 if (isFinal) {
                     val text = extractVoskText(recognizer.result, "text")
                     if (text.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        if (sentenceEnded || (lastActivityMs > 0L && now - lastActivityMs >= 1800L) || committedSentence.length >= 120) {
+                            committedSentence = ""
+                            sentenceEnded = false
+                        }
+                        lastActivityMs = now
+                        committedSentence = joinSpeechParts(committedSentence, text, sourceLang)
+                        val fullText = committedSentence
+                        if (endsWithSentencePunctuation(fullText) || fullText.length >= 55) {
+                            sentenceEnded = true
+                        }
                         lastPartial = ""
                         if (!translator.isModelReady(sourceLang, targetLang)) {
-                            overlay.updateCaption(text, text)
+                            overlay.updateCaption(fullText, fullText)
                         }
-                        translationQueue.trySend(text to true)
+                        translationQueue.trySend(fullText to true)
                     }
                 } else {
                     val now = System.currentTimeMillis()
                     val partial = extractVoskText(recognizer.partialResult, "partial")
-                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= 220L)) {
-                        lastPartial = partial
-                        lastPartialMs = now
-                        if (!translator.isModelReady(sourceLang, targetLang)) {
-                            overlay.updateCaption(partial, partial)
+                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= 500L)) {
+                        if (sentenceEnded || (lastActivityMs > 0L && now - lastActivityMs >= 1800L) || committedSentence.length >= 120) {
+                            committedSentence = ""
+                            sentenceEnded = false
                         }
-                        translationQueue.trySend(partial to false)
+                        lastActivityMs = now
+                        val combined = joinSpeechParts(committedSentence, partial, sourceLang)
+                        if (combined.length >= 3) {
+                            lastPartial = partial
+                            lastPartialMs = now
+                            if (!translator.isModelReady(sourceLang, targetLang)) {
+                                overlay.updateCaption(combined, combined)
+                            }
+                            translationQueue.trySend(combined to false)
+                        }
                     }
                 }
             }
@@ -313,6 +335,10 @@ class AudioCaptureService : Service() {
             }
         }
 
+        val sentenceLock = Any()
+        var committedSentence = ""
+        var sentenceEnded = false
+        var lastTranscriptMs = 0L
         var lastInterimMs = 0L
         val fatalError = AtomicBoolean(false)
         val needsReconnect = AtomicBoolean(false)
@@ -330,25 +356,44 @@ class AudioCaptureService : Service() {
                     overlay.updateStatus("", isError = false)
                     overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch realtime!", isLiveCaption = false)
                 },
-                onTranscript = { text, isFinal, detectedLang ->
-                    val srcForTranslate = if (sourceLang == "auto") {
-                        detectedLang ?: "en"
-                    } else {
-                        sourceLang
-                    }
-                    if (isFinal) {
-                        if (!translator.isModelReady(srcForTranslate, targetLang)) {
-                            overlay.updateCaption(text, text)
-                        }
-                        translationQueue.trySend(Triple(text, srcForTranslate, targetLang))
-                    } else {
+                onTranscript = { text, isFinal, speechFinal, detectedLang ->
+                    synchronized(sentenceLock) {
                         val now = System.currentTimeMillis()
-                        if (now - lastInterimMs >= 180L) {
-                            lastInterimMs = now
-                            if (!translator.isModelReady(srcForTranslate, targetLang)) {
-                                overlay.updateCaption(text, text)
+                        val srcForTranslate = if (sourceLang == "auto") {
+                            detectedLang ?: "en"
+                        } else {
+                            sourceLang
+                        }
+                        if (sentenceEnded ||
+                            (lastTranscriptMs > 0L && now - lastTranscriptMs >= 1800L) ||
+                            committedSentence.length >= 130
+                        ) {
+                            committedSentence = ""
+                            sentenceEnded = false
+                        }
+                        lastTranscriptMs = now
+
+                        if (isFinal || speechFinal) {
+                            committedSentence = joinSpeechParts(committedSentence, text, srcForTranslate)
+                            val fullText = committedSentence
+                            val hasPunct = endsWithSentencePunctuation(fullText)
+                            if ((speechFinal && (hasPunct || fullText.length >= 45)) ||
+                                (hasPunct && fullText.length >= 25) ||
+                                fullText.length >= 130
+                            ) {
+                                sentenceEnded = true
                             }
-                            translationQueue.trySend(Triple(text, srcForTranslate, targetLang))
+                            if (!translator.isModelReady(srcForTranslate, targetLang)) {
+                                overlay.updateCaption(fullText, fullText)
+                            }
+                            translationQueue.trySend(Triple(fullText, srcForTranslate, targetLang))
+                        } else if (now - lastInterimMs >= 500L && (committedSentence.isNotEmpty() || text.length >= 3)) {
+                            lastInterimMs = now
+                            val combined = joinSpeechParts(committedSentence, text, srcForTranslate)
+                            if (!translator.isModelReady(srcForTranslate, targetLang)) {
+                                overlay.updateCaption(combined, combined)
+                            }
+                            translationQueue.trySend(Triple(combined, srcForTranslate, targetLang))
                         }
                     }
                 },
@@ -557,9 +602,9 @@ class AudioCaptureService : Service() {
         var heardAudioYet = false
         var zeroAudioFrames = 0
         val rmsThreshold = if (useInternal) 45.0 else 200.0
-        val minSamples = (SAMPLE_RATE * 1.2).toInt()
-        val maxFrames = 40 // ~4.0 seconds max chunk
-        val endSilenceFrames = 7 // ~700ms pause flushes chunk
+        val minSamples = (SAMPLE_RATE * 1.8).toInt()
+        val maxFrames = 50 // ~5.0 seconds max chunk
+        val endSilenceFrames = 9 // ~900ms pause flushes chunk
         var currentFrames = 0
 
         try {
@@ -642,6 +687,22 @@ class AudioCaptureService : Service() {
             out[i] = boosted.toShort()
         }
         return out
+    }
+
+    private fun joinSpeechParts(existing: String, addition: String, langCode: String): String {
+        val left = existing.trim()
+        val right = addition.trim()
+        if (left.isEmpty()) return right
+        if (right.isEmpty()) return left
+        val sep = if (langCode == "zh" || langCode == "ja") "" else " "
+        return "$left$sep$right"
+    }
+
+    private fun endsWithSentencePunctuation(text: String): Boolean {
+        val trimmed = text.trimEnd()
+        if (trimmed.isEmpty()) return false
+        val last = trimmed.last()
+        return last == '.' || last == '!' || last == '?' || last == '。' || last == '！' || last == '？'
     }
 
     private fun isBlankHallucination(text: String): Boolean {

@@ -99,7 +99,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="start"
             android:lineSpacingExtra="2dp"
-            android:maxLines="3"
+            android:maxLines="4"
             android:text="@string/overlay_ready"
             android:textColor="@color/overlay_translated"
             android:textSize="16sp"

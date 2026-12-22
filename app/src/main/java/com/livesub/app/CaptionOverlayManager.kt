@@ -271,7 +271,7 @@ class CaptionOverlayManager(
     private fun scheduleAutoHideOverlay() {
         mainHandler.removeCallbacks(autoHideOverlayRunnable)
         if (prefs.autoHideWhenSilent && !hasErrorStatus && !controlsVisible && !isInteracting) {
-            mainHandler.postDelayed(autoHideOverlayRunnable, 4000L)
+            mainHandler.postDelayed(autoHideOverlayRunnable, 6000L)
         }
     }
 
@@ -294,7 +294,7 @@ class CaptionOverlayManager(
                 params.height = targetHeight
                 params.x = params.x.coerceIn(0, (screenWidth - targetWidth).coerceAtLeast(0))
                 if (prefs.overlayHeightDp <= 0) {
-                    tvTranslated?.maxLines = 3
+                    tvTranslated?.maxLines = 4
                     tvOriginal?.maxLines = 2
                 } else {
                     tvTranslated?.maxLines = 10
