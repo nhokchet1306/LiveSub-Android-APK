@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiveSub</string>
+    <string name="app_subtitle">Phụ đề &amp; dịch trực tiếp cho mọi video &amp; web</string>
+    <string name="notif_channel_name">Dịch phụ đề trực tiếp</string>
+    <string name="notif_title">LiveSub đang chạy</string>
+    <string name="notif_text">Đang lắng nghe và dịch phụ đề nổi trên màn hình</string>
+    <string name="action_stop">Dừng</string>
+    <string name="btn_start">Bắt đầu Live Caption &amp; Dịch</string>
+    <string name="btn_stop">Dừng Live Caption</string>
+    <string name="status_stopped">Đang tắt</string>
+    <string name="status_running">Đang chạy trực tiếp</string>
+    <string name="btn_download_model">Tải model Offline</string>
+    <string name="overlay_ready">Sẵn sàng — đang chờ âm thanh video...</string>
+</resources>
