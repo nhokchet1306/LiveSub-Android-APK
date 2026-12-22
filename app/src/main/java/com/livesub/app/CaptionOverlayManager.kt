@@ -29,13 +29,21 @@ class CaptionOverlayManager(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var overlayHeader: View? = null
     private var btnResize: View? = null
+    private var btnToggleOrig: TextView? = null
     private var tvStatus: TextView? = null
     private var tvOriginal: TextView? = null
     private var tvTranslated: TextView? = null
 
     private var controlsVisible = false
     private var hasErrorStatus = false
+    private var isInteracting = false
+    private var hasLiveCaption = false
     private val hideControlsRunnable = Runnable { setControlsVisible(false) }
+    private val autoHideOverlayRunnable = Runnable {
+        if (prefs.autoHideWhenSilent && !hasErrorStatus && !controlsVisible && !isInteracting) {
+            rootView?.visibility = View.GONE
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility", "InflateParams")
     fun show() {
@@ -53,7 +61,8 @@ class CaptionOverlayManager(
             tvTranslated = view.findViewById(R.id.tvTranslatedText)
             val btnFontDown = view.findViewById<TextView>(R.id.btnOverlayFontDown)
             val btnFontUp = view.findViewById<TextView>(R.id.btnOverlayFontUp)
-            val btnToggleOrig = view.findViewById<TextView>(R.id.btnOverlayToggleOrig)
+            val toggleOrigView = view.findViewById<TextView>(R.id.btnOverlayToggleOrig)
+            btnToggleOrig = toggleOrigView
             val btnClose = view.findViewById<TextView>(R.id.btnOverlayClose)
 
             val screenWidth = context.resources.displayMetrics.widthPixels
@@ -83,6 +92,8 @@ class CaptionOverlayManager(
             view.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        isInteracting = true
+                        mainHandler.removeCallbacks(autoHideOverlayRunnable)
                         initialX = params.x
                         initialY = params.y
                         initialTouchX = event.rawX
@@ -108,19 +119,23 @@ class CaptionOverlayManager(
                         true
                     }
                     MotionEvent.ACTION_UP -> {
+                        isInteracting = false
                         if (moved) {
                             prefs.overlayX = params.x
                             prefs.overlayY = params.y
                         } else {
                             setControlsVisible(!controlsVisible)
                         }
+                        scheduleAutoHideOverlay()
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        isInteracting = false
                         if (moved) {
                             prefs.overlayX = params.x
                             prefs.overlayY = params.y
                         }
+                        scheduleAutoHideOverlay()
                         true
                     }
                     else -> false
@@ -139,7 +154,7 @@ class CaptionOverlayManager(
                 scheduleAutoHide()
             }
 
-            btnToggleOrig.setOnClickListener {
+            toggleOrigView.setOnClickListener {
                 prefs.showOriginal = !prefs.showOriginal
                 applyAppearance()
                 scheduleAutoHide()
@@ -158,7 +173,9 @@ class CaptionOverlayManager(
             btnResize?.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        isInteracting = true
                         mainHandler.removeCallbacks(hideControlsRunnable)
+                        mainHandler.removeCallbacks(autoHideOverlayRunnable)
                         startWidth = view.width.takeIf { it > 0 } ?: params.width
                         startHeight = view.height.takeIf { it > 0 } ?: dpToPx(100)
                         startRawX = event.rawX
@@ -189,6 +206,7 @@ class CaptionOverlayManager(
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isInteracting = false
                         if (!resized) {
                             prefs.overlayHeightDp = 0
                             applyAppearance()
@@ -199,6 +217,7 @@ class CaptionOverlayManager(
                             prefs.overlayX = params.x
                         }
                         scheduleAutoHide()
+                        scheduleAutoHideOverlay()
                         true
                     }
                     else -> false
@@ -209,8 +228,11 @@ class CaptionOverlayManager(
             layoutParams = params
             controlsVisible = false
             hasErrorStatus = false
+            isInteracting = false
+            hasLiveCaption = false
             overlayHeader?.visibility = View.GONE
             btnResize?.visibility = View.GONE
+            view.visibility = if (prefs.autoHideWhenSilent) View.GONE else View.VISIBLE
             applyAppearance()
             try {
                 windowManager.addView(view, params)
@@ -225,6 +247,8 @@ class CaptionOverlayManager(
         controlsVisible = visible
         mainHandler.removeCallbacks(hideControlsRunnable)
         if (visible) {
+            mainHandler.removeCallbacks(autoHideOverlayRunnable)
+            rootView?.visibility = View.VISIBLE
             overlayHeader?.visibility = View.VISIBLE
             btnResize?.visibility = View.VISIBLE
             scheduleAutoHide()
@@ -235,6 +259,7 @@ class CaptionOverlayManager(
             } else {
                 overlayHeader?.visibility = View.GONE
             }
+            scheduleAutoHideOverlay()
         }
     }
 
@@ -243,9 +268,22 @@ class CaptionOverlayManager(
         mainHandler.postDelayed(hideControlsRunnable, 4000L)
     }
 
+    private fun scheduleAutoHideOverlay() {
+        mainHandler.removeCallbacks(autoHideOverlayRunnable)
+        if (prefs.autoHideWhenSilent && !hasErrorStatus && !controlsVisible && !isInteracting) {
+            mainHandler.postDelayed(autoHideOverlayRunnable, 4000L)
+        }
+    }
+
     fun applyAppearance() {
         mainHandler.post {
             val view = rootView ?: return@post
+            if (!prefs.autoHideWhenSilent) {
+                mainHandler.removeCallbacks(autoHideOverlayRunnable)
+                view.visibility = View.VISIBLE
+            } else if (!hasLiveCaption && !hasErrorStatus && !controlsVisible) {
+                view.visibility = View.GONE
+            }
             val params = layoutParams
 
             if (params != null) {
@@ -313,8 +351,16 @@ class CaptionOverlayManager(
 
             val translatedSp = prefs.fontSizeSp.toFloat()
             val originalSp = (translatedSp - 3f).coerceAtLeast(11f)
+            val textGravity = when (prefs.textAlign) {
+                Prefs.ALIGN_LEFT -> Gravity.START
+                Prefs.ALIGN_RIGHT -> Gravity.END
+                else -> Gravity.CENTER_HORIZONTAL
+            }
+            tvTranslated?.gravity = textGravity
+            tvOriginal?.gravity = textGravity
             tvTranslated?.setTextSize(TypedValue.COMPLEX_UNIT_SP, translatedSp)
             tvOriginal?.setTextSize(TypedValue.COMPLEX_UNIT_SP, originalSp)
+            btnToggleOrig?.text = if (prefs.showOriginal) "Song ngữ" else "Chỉ dịch"
             tvOriginal?.visibility = if (prefs.showOriginal && !tvOriginal?.text.isNullOrBlank()) {
                 View.VISIBLE
             } else {
@@ -327,6 +373,8 @@ class CaptionOverlayManager(
         mainHandler.post {
             if (isError && statusText.isNotBlank()) {
                 hasErrorStatus = true
+                mainHandler.removeCallbacks(autoHideOverlayRunnable)
+                rootView?.visibility = View.VISIBLE
                 tvStatus?.text = statusText
                 overlayHeader?.visibility = View.VISIBLE
             } else {
@@ -335,12 +383,15 @@ class CaptionOverlayManager(
                 if (!controlsVisible) {
                     overlayHeader?.visibility = View.GONE
                     btnResize?.visibility = View.GONE
+                    if (prefs.autoHideWhenSilent && !hasLiveCaption) {
+                        rootView?.visibility = View.GONE
+                    }
                 }
             }
         }
     }
 
-    fun updateCaption(original: String, translated: String) {
+    fun updateCaption(original: String, translated: String, isLiveCaption: Boolean = true) {
         mainHandler.post {
             val origClean = original.trim()
             val transClean = translated.trim()
@@ -352,6 +403,10 @@ class CaptionOverlayManager(
             }
             if (transClean.isNotEmpty()) {
                 tvTranslated?.text = transClean
+            }
+            if (isLiveCaption && (origClean.isNotEmpty() || transClean.isNotEmpty())) {
+                hasLiveCaption = true
+                rootView?.visibility = View.VISIBLE
                 if (hasErrorStatus) {
                     hasErrorStatus = false
                     tvStatus?.text = ""
@@ -360,6 +415,7 @@ class CaptionOverlayManager(
                         btnResize?.visibility = View.GONE
                     }
                 }
+                scheduleAutoHideOverlay()
             }
         }
     }
@@ -367,6 +423,7 @@ class CaptionOverlayManager(
     fun dismiss() {
         mainHandler.post {
             mainHandler.removeCallbacks(hideControlsRunnable)
+            mainHandler.removeCallbacks(autoHideOverlayRunnable)
             val view = rootView ?: return@post
             try {
                 windowManager.removeView(view)
@@ -375,11 +432,14 @@ class CaptionOverlayManager(
             layoutParams = null
             overlayHeader = null
             btnResize = null
+            btnToggleOrig = null
             tvStatus = null
             tvOriginal = null
             tvTranslated = null
             controlsVisible = false
             hasErrorStatus = false
+            isInteracting = false
+            hasLiveCaption = false
         }
     }
 

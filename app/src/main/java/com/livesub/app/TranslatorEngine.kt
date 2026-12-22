@@ -14,7 +14,17 @@ class TranslatorEngine {
     private val mutex = Mutex()
     private var activeTranslator: Translator? = null
     private var activePair: Pair<String, String>? = null
+    @Volatile
     private var readyPair: Pair<String, String>? = null
+
+    fun isModelReady(sourceCode: String, targetCode: String): Boolean {
+        val srcNorm = LangCatalog.normalizeCode(sourceCode)
+        val tgtNorm = LangCatalog.normalizeCode(targetCode)
+        if (srcNorm == tgtNorm) return true
+        val srcMl = LangCatalog.findByCode(srcNorm).mlKitCode ?: return true
+        val tgtMl = LangCatalog.findByCode(tgtNorm).mlKitCode ?: return true
+        return readyPair == (srcMl to tgtMl)
+    }
 
     suspend fun ensureModelReady(
         sourceCode: String,

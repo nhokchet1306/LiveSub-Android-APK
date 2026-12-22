@@ -33,6 +33,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_SHOW_ORIGINAL, true)
         set(value) = sp.edit().putBoolean(KEY_SHOW_ORIGINAL, value).apply()
 
+    var autoHideWhenSilent: Boolean
+        get() = sp.getBoolean(KEY_AUTO_HIDE_SILENT, true)
+        set(value) = sp.edit().putBoolean(KEY_AUTO_HIDE_SILENT, value).apply()
+
     var fontSizeSp: Int
         get() = sp.getInt(KEY_FONT_SIZE_SP, 16)
         set(value) = sp.edit().putInt(KEY_FONT_SIZE_SP, value.coerceIn(12, 28)).apply()
@@ -57,6 +61,10 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_BG_COLOR, "#0F172A") ?: "#0F172A"
         set(value) = sp.edit().putString(KEY_BG_COLOR, value.trim()).apply()
 
+    var textAlign: String
+        get() = sp.getString(KEY_TEXT_ALIGN, ALIGN_CENTER) ?: ALIGN_CENTER
+        set(value) = sp.edit().putString(KEY_TEXT_ALIGN, value.trim()).apply()
+
     var overlayX: Int
         get() = sp.getInt(KEY_OVERLAY_X, 24)
         set(value) = sp.edit().putInt(KEY_OVERLAY_X, value).apply()
@@ -72,6 +80,9 @@ class Prefs(context: Context) {
         const val ENGINE_CLOUD = "cloud"
         const val ENGINE_DEEPGRAM = "deepgram"
         const val BG_NONE = "none"
+        const val ALIGN_LEFT = "left"
+        const val ALIGN_CENTER = "center"
+        const val ALIGN_RIGHT = "right"
 
         private const val KEY_SOURCE_LANG = "source_lang"
         private const val KEY_TARGET_LANG = "target_lang"
@@ -80,12 +91,14 @@ class Prefs(context: Context) {
         private const val KEY_GROQ_API_KEY = "groq_api_key"
         private const val KEY_DEEPGRAM_API_KEY = "deepgram_api_key"
         private const val KEY_SHOW_ORIGINAL = "show_original"
+        private const val KEY_AUTO_HIDE_SILENT = "auto_hide_silent"
         private const val KEY_FONT_SIZE_SP = "font_size_sp"
         private const val KEY_BG_ALPHA_PCT = "bg_alpha_pct"
         private const val KEY_OVERLAY_WIDTH_PCT = "overlay_width_pct"
         private const val KEY_OVERLAY_HEIGHT_DP = "overlay_height_dp"
         private const val KEY_TEXT_COLOR = "overlay_text_color"
         private const val KEY_BG_COLOR = "overlay_bg_color"
+        private const val KEY_TEXT_ALIGN = "overlay_text_align"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
     }

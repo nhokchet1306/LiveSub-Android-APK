@@ -63,7 +63,7 @@
                 android:layout_height="wrap_content"
                 android:paddingHorizontal="6dp"
                 android:paddingVertical="2dp"
-                android:text="A/文"
+                android:text="Song ngữ"
                 android:textColor="#E2E8F0"
                 android:textSize="11sp"
                 android:textStyle="bold" />

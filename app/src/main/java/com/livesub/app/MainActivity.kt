@@ -226,9 +226,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupAppearanceControls() {
-        binding.swShowOriginal.setOnCheckedChangeListener { _, isChecked ->
+        binding.btnModeBilingual.setOnClickListener {
+            prefs.showOriginal = true
+            updateModeAndAlignPills()
+            notifyAppearanceChanged()
+        }
+        binding.btnModeTranslatedOnly.setOnClickListener {
+            prefs.showOriginal = false
+            updateModeAndAlignPills()
+            notifyAppearanceChanged()
+        }
+
+        binding.swAutoHideSilent.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingAppearance) return@setOnCheckedChangeListener
-            prefs.showOriginal = isChecked
+            prefs.autoHideWhenSilent = isChecked
+            notifyAppearanceChanged()
+        }
+
+        binding.btnAlignLeft.setOnClickListener {
+            prefs.textAlign = Prefs.ALIGN_LEFT
+            updateModeAndAlignPills()
+            notifyAppearanceChanged()
+        }
+        binding.btnAlignCenter.setOnClickListener {
+            prefs.textAlign = Prefs.ALIGN_CENTER
+            updateModeAndAlignPills()
+            notifyAppearanceChanged()
+        }
+        binding.btnAlignRight.setOnClickListener {
+            prefs.textAlign = Prefs.ALIGN_RIGHT
+            updateModeAndAlignPills()
             notifyAppearanceChanged()
         }
 
@@ -364,7 +391,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncAppearanceControlsFromPrefs() {
         isSyncingAppearance = true
-        binding.swShowOriginal.isChecked = prefs.showOriginal
+        binding.swAutoHideSilent.isChecked = prefs.autoHideWhenSilent
+        updateModeAndAlignPills()
 
         binding.seekFontSize.progress = (prefs.fontSizeSp - 12).coerceIn(0, 16)
         binding.tvFontSizeLabel.text = "Cỡ chữ phụ đề: ${prefs.fontSizeSp}sp"
@@ -383,6 +411,29 @@ class MainActivity : AppCompatActivity() {
         updateTextSwatchHighlights()
         updateBgSwatchHighlights()
         isSyncingAppearance = false
+    }
+
+    private fun updateModeAndAlignPills() {
+        styleTogglePill(binding.btnModeBilingual, prefs.showOriginal)
+        styleTogglePill(binding.btnModeTranslatedOnly, !prefs.showOriginal)
+        styleTogglePill(binding.btnAlignLeft, prefs.textAlign == Prefs.ALIGN_LEFT)
+        styleTogglePill(binding.btnAlignCenter, prefs.textAlign != Prefs.ALIGN_LEFT && prefs.textAlign != Prefs.ALIGN_RIGHT)
+        styleTogglePill(binding.btnAlignRight, prefs.textAlign == Prefs.ALIGN_RIGHT)
+    }
+
+    private fun styleTogglePill(tv: TextView, selected: Boolean) {
+        val primary = ContextCompat.getColor(this, R.color.primary)
+        val strokeColor = if (selected) primary else Color.parseColor("#CBD5E1")
+        val fillColor = if (selected) Color.parseColor("#EFF6FF") else Color.parseColor("#F1F5F9")
+        tv.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpToPx(10).toFloat()
+            setColor(fillColor)
+            setStroke(if (selected) dpToPx(2) else dpToPx(1), strokeColor)
+        }
+        tv.setTextColor(
+            if (selected) primary else ContextCompat.getColor(this, R.color.text_secondary)
+        )
     }
 
     private fun updateTextSwatchHighlights() {

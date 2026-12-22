@@ -18,7 +18,10 @@ import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +120,15 @@ class AudioCaptureService : Service() {
         overlay.show()
         overlay.updateStatus("", isError = false)
         setRunningState(true)
+        if (prefs.autoHideWhenSilent) {
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(
+                    this,
+                    "LiveSub đang chạy — mở video để hiện phụ đề",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
 
         captureJob = serviceScope.launch {
             try {
@@ -184,7 +196,7 @@ class AudioCaptureService : Service() {
                 }
             } catch (e: Throwable) {
                 overlay.updateStatus("Lỗi: ${e.message ?: e::class.java.simpleName}", isError = true)
-                overlay.updateCaption("", "Không thể chạy: ${e.message ?: "Vui lòng kiểm tra quyền & cấu hình."}")
+                overlay.updateCaption("", "Không thể chạy: ${e.message ?: "Vui lòng kiểm tra quyền & cấu hình."}", isLiveCaption = false)
             }
         }
     }
@@ -196,18 +208,18 @@ class AudioCaptureService : Service() {
             ?: throw IllegalStateException("Chưa tải model Offline cho '$sourceLang'. Hãy quay lại app để tải.")
 
         overlay.updateStatus("", isError = false)
-        overlay.updateCaption("", "Đang nạp model Offline...")
+        overlay.updateCaption("", "Đang nạp model Offline...", isLiveCaption = false)
 
         val model = Model(modelDir.absolutePath)
         val recognizer = Recognizer(model, SAMPLE_RATE.toFloat())
         voskModel = model
         voskRecognizer = recognizer
 
-        overlay.updateCaption("", "Sẵn sàng — phát video để xem phụ đề!")
+        overlay.updateCaption("", "Sẵn sàng — phát video để xem phụ đề!", isLiveCaption = false)
 
         launch {
             translator.ensureModelReady(sourceLang, targetLang) {
-                overlay.updateCaption("", "Đang tải gói dịch...")
+                overlay.updateCaption("", "Đang tải gói dịch...", isLiveCaption = false)
             }
             overlay.updateStatus("", isError = false)
         }
@@ -223,25 +235,51 @@ class AudioCaptureService : Service() {
         val buf = ShortArray(2048)
         var lastPartial = ""
         var lastPartialMs = 0L
+        val useInternal = prefs.audioSource == Prefs.AUDIO_INTERNAL
+        var heardAudioYet = false
+        var zeroAudioFrames = 0
 
         try {
             while (isActive) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read <= 0) continue
 
-                val isFinal = recognizer.acceptWaveForm(buf, read)
+                val rms = computeRms(buf, read)
+                if (useInternal && !heardAudioYet) {
+                    if (rms < 5.0) {
+                        zeroAudioFrames += 1
+                        if (zeroAudioFrames == 65) {
+                            overlay.updateStatus(
+                                "Chưa thu được tiếng video — thử tăng âm lượng hoặc đổi sang Micro dự phòng",
+                                isError = true
+                            )
+                        }
+                    } else if (rms >= 20.0) {
+                        heardAudioYet = true
+                        overlay.updateStatus("", isError = false)
+                    }
+                }
+
+                val processed = if (rms >= 20.0 && rms < 1400.0) boostQuietAudio(buf, read, rms) else buf
+                val isFinal = recognizer.acceptWaveForm(processed, processed.size.coerceAtMost(read))
                 if (isFinal) {
                     val text = extractVoskText(recognizer.result, "text")
                     if (text.isNotEmpty()) {
                         lastPartial = ""
+                        if (!translator.isModelReady(sourceLang, targetLang)) {
+                            overlay.updateCaption(text, text)
+                        }
                         translationQueue.trySend(text to true)
                     }
                 } else {
                     val now = System.currentTimeMillis()
                     val partial = extractVoskText(recognizer.partialResult, "partial")
-                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= 300L)) {
+                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= 220L)) {
                         lastPartial = partial
                         lastPartialMs = now
+                        if (!translator.isModelReady(sourceLang, targetLang)) {
+                            overlay.updateCaption(partial, partial)
+                        }
                         translationQueue.trySend(partial to false)
                     }
                 }
@@ -256,12 +294,12 @@ class AudioCaptureService : Service() {
         val sourceLang = prefs.sourceLang
         val targetLang = prefs.targetLang
         overlay.updateStatus("", isError = false)
-        overlay.updateCaption("", "Sẵn sàng — đang kết nối Deepgram Realtime...")
+        overlay.updateCaption("", "Sẵn sàng — đang kết nối Deepgram Realtime...", isLiveCaption = false)
 
         if (sourceLang != "auto") {
             launch {
                 translator.ensureModelReady(sourceLang, targetLang) {
-                    overlay.updateCaption("", "Đang tải gói dịch...")
+                    overlay.updateCaption("", "Đang tải gói dịch...", isLiveCaption = false)
                 }
                 overlay.updateStatus("", isError = false)
             }
@@ -290,7 +328,7 @@ class AudioCaptureService : Service() {
                 sampleRate = SAMPLE_RATE,
                 onConnected = {
                     overlay.updateStatus("", isError = false)
-                    overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch realtime!")
+                    overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch realtime!", isLiveCaption = false)
                 },
                 onTranscript = { text, isFinal, detectedLang ->
                     val srcForTranslate = if (sourceLang == "auto") {
@@ -299,11 +337,17 @@ class AudioCaptureService : Service() {
                         sourceLang
                     }
                     if (isFinal) {
+                        if (!translator.isModelReady(srcForTranslate, targetLang)) {
+                            overlay.updateCaption(text, text)
+                        }
                         translationQueue.trySend(Triple(text, srcForTranslate, targetLang))
                     } else {
                         val now = System.currentTimeMillis()
-                        if (now - lastInterimMs >= 350L) {
+                        if (now - lastInterimMs >= 180L) {
                             lastInterimMs = now
+                            if (!translator.isModelReady(srcForTranslate, targetLang)) {
+                                overlay.updateCaption(text, text)
+                            }
                             translationQueue.trySend(Triple(text, srcForTranslate, targetLang))
                         }
                     }
@@ -312,7 +356,7 @@ class AudioCaptureService : Service() {
                     overlay.updateStatus(message, isError = true)
                     if (fatal) {
                         fatalError.set(true)
-                        overlay.updateCaption("", message)
+                        overlay.updateCaption("", message, isLiveCaption = false)
                     } else {
                         needsReconnect.set(true)
                     }
@@ -331,6 +375,10 @@ class AudioCaptureService : Service() {
         openClient()
 
         val frameBuf = ShortArray(1600) // 100ms at 16kHz
+        val useInternal = prefs.audioSource == Prefs.AUDIO_INTERNAL
+        val rmsThreshold = if (useInternal) 35.0 else 150.0
+        var heardAudioYet = false
+        var zeroAudioFrames = 0
         var silentFrames = 0
         var keepAliveCounter = 0
 
@@ -346,10 +394,27 @@ class AudioCaptureService : Service() {
                 if (read <= 0) continue
 
                 val rms = computeRms(frameBuf, read)
-                if (rms >= 260.0) {
+                if (useInternal && !heardAudioYet) {
+                    if (rms < 5.0) {
+                        zeroAudioFrames += 1
+                        if (zeroAudioFrames == 80) {
+                            overlay.updateStatus(
+                                "Chưa thu được tiếng video — thử tăng âm lượng hoặc đổi sang Micro dự phòng",
+                                isError = true
+                            )
+                        }
+                    }
+                }
+
+                if (rms >= rmsThreshold) {
+                    if (!heardAudioYet) {
+                        heardAudioYet = true
+                        overlay.updateStatus("", isError = false)
+                    }
                     silentFrames = 0
                     keepAliveCounter = 0
-                    deepgramClient?.sendPcm(frameBuf, read)
+                    val boosted = boostQuietAudio(frameBuf, read, rms)
+                    deepgramClient?.sendPcm(boosted, boosted.size)
                 } else {
                     silentFrames += 1
                     if (silentFrames <= 12) {
@@ -378,12 +443,12 @@ class AudioCaptureService : Service() {
         val sourceLang = prefs.sourceLang
         val targetLang = prefs.targetLang
         overlay.updateStatus("", isError = false)
-        overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch!")
+        overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch!", isLiveCaption = false)
 
         if (sourceLang != "auto") {
             launch {
                 translator.ensureModelReady(sourceLang, targetLang) {
-                    overlay.updateCaption("", "Đang tải gói dịch...")
+                    overlay.updateCaption("", "Đang tải gói dịch...", isLiveCaption = false)
                 }
                 overlay.updateStatus("", isError = false)
             }
@@ -397,7 +462,7 @@ class AudioCaptureService : Service() {
                 GroqWhisperClient.MODEL_STANDARD to 0L
             )
             var lastReqAtMs = 0L
-            val minRequestIntervalMs = 5500L
+            val minRequestIntervalMs = 3500L
 
             fun pickAvailableModel(now: Long): String? {
                 if ((cooldownUntil[GroqWhisperClient.MODEL_TURBO] ?: 0L) <= now) {
@@ -462,11 +527,15 @@ class AudioCaptureService : Service() {
 
                 lastReqAtMs = System.currentTimeMillis()
                 try {
-                    val res = sendWithFallback(pcmToSend, model)
+                    val boostedPcm = boostQuietAudio(pcmToSend, pcmToSend.size, computeRms(pcmToSend, pcmToSend.size))
+                    val res = sendWithFallback(boostedPcm, model)
                     overlay.updateStatus("", isError = false)
                     val text = res.text.trim()
                     if (text.isNotEmpty() && !isBlankHallucination(text)) {
                         val srcForTranslate = if (sourceLang == "auto") res.detectedLanguage else sourceLang
+                        if (!translator.isModelReady(srcForTranslate, targetLang)) {
+                            overlay.updateCaption(text, text)
+                        }
                         val translated = translator.translate(text, srcForTranslate, targetLang)
                         overlay.updateCaption(text, translated)
                     }
@@ -480,14 +549,17 @@ class AudioCaptureService : Service() {
 
         val frameSize = 1600 // 100ms at 16kHz
         val frameBuf = ShortArray(frameSize)
-        val chunkSamples = ArrayList<Short>(SAMPLE_RATE * 6)
+        val chunkSamples = ArrayList<Short>(SAMPLE_RATE * 4)
 
+        val useInternal = prefs.audioSource == Prefs.AUDIO_INTERNAL
         var speaking = false
         var silenceFrames = 0
-        val rmsThreshold = 450.0
-        val minSamples = SAMPLE_RATE * 2 // 2.0 seconds minimum
-        val maxFrames = 60 // ~6.0 seconds max chunk
-        val endSilenceFrames = 9 // ~900ms pause flushes chunk
+        var heardAudioYet = false
+        var zeroAudioFrames = 0
+        val rmsThreshold = if (useInternal) 45.0 else 200.0
+        val minSamples = (SAMPLE_RATE * 1.2).toInt()
+        val maxFrames = 40 // ~4.0 seconds max chunk
+        val endSilenceFrames = 7 // ~700ms pause flushes chunk
         var currentFrames = 0
 
         try {
@@ -496,7 +568,21 @@ class AudioCaptureService : Service() {
                 if (read <= 0) continue
 
                 val rms = computeRms(frameBuf, read)
+                if (useInternal && !heardAudioYet && rms < 5.0) {
+                    zeroAudioFrames += 1
+                    if (zeroAudioFrames == 80) {
+                        overlay.updateStatus(
+                            "Chưa thu được tiếng video — thử tăng âm lượng hoặc đổi sang Micro dự phòng",
+                            isError = true
+                        )
+                    }
+                }
+
                 if (rms >= rmsThreshold) {
+                    if (!heardAudioYet) {
+                        heardAudioYet = true
+                        overlay.updateStatus("", isError = false)
+                    }
                     speaking = true
                     silenceFrames = 0
                 } else if (speaking) {
@@ -543,6 +629,19 @@ class AudioCaptureService : Service() {
             sum += v * v
         }
         return sqrt(sum / count)
+    }
+
+    private fun boostQuietAudio(samples: ShortArray, count: Int, rms: Double): ShortArray {
+        if (count <= 0) return ShortArray(0)
+        if (rms < 20.0 || rms >= 1400.0) return samples.copyOf(count)
+        val gain = (2400.0 / rms).coerceIn(1.0, 8.0)
+        val out = ShortArray(count)
+        for (i in 0 until count) {
+            val boosted = (samples[i] * gain).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i] = boosted.toShort()
+        }
+        return out
     }
 
     private fun isBlankHallucination(text: String): Boolean {
