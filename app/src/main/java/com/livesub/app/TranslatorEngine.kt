@@ -16,6 +16,46 @@ class TranslatorEngine {
     private var activePair: Pair<String, String>? = null
     private var readyPair: Pair<String, String>? = null
 
+    suspend fun ensureModelReady(
+        sourceCode: String,
+        targetCode: String,
+        onDownloading: (() -> Unit)? = null
+    ): Boolean {
+        val srcNorm = LangCatalog.normalizeCode(sourceCode)
+        val tgtNorm = LangCatalog.normalizeCode(targetCode)
+        if (srcNorm == tgtNorm) return true
+
+        val srcMl = LangCatalog.findByCode(srcNorm).mlKitCode ?: return true
+        val tgtMl = LangCatalog.findByCode(tgtNorm).mlKitCode ?: return true
+        val pair = srcMl to tgtMl
+
+        return mutex.withLock {
+            try {
+                if (readyPair == pair && activeTranslator != null) {
+                    return@withLock true
+                }
+                onDownloading?.invoke()
+                if (activePair != pair || activeTranslator == null) {
+                    activeTranslator?.close()
+                    val options = TranslatorOptions.Builder()
+                        .setSourceLanguage(srcMl)
+                        .setTargetLanguage(tgtMl)
+                        .build()
+                    activeTranslator = Translation.getClient(options)
+                    activePair = pair
+                    readyPair = null
+                }
+                val translator = activeTranslator ?: return@withLock false
+                val conditions = DownloadConditions.Builder().build()
+                awaitTask(translator.downloadModelIfNeeded(conditions))
+                readyPair = pair
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     suspend fun translate(text: String, sourceCode: String, targetCode: String): String {
         val clean = text.trim()
         if (clean.isEmpty()) return ""

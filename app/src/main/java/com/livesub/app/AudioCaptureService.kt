@@ -25,11 +25,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 class AudioCaptureService : Service() {
@@ -41,6 +45,7 @@ class AudioCaptureService : Service() {
     private lateinit var overlay: CaptionOverlayManager
     private val translator = TranslatorEngine()
     private val groqClient = GroqWhisperClient()
+    private var deepgramClient: DeepgramRealtimeClient? = null
 
     private var mediaProjection: MediaProjection? = null
     private var audioRecord: AudioRecord? = null
@@ -110,7 +115,7 @@ class AudioCaptureService : Service() {
     private fun startCapture(useInternal: Boolean, resultCode: Int, projectionData: Intent?) {
         stopResourcesOnly()
         overlay.show()
-        overlay.updateStatus("LiveSub · Đang khởi động...")
+        overlay.updateStatus("", isError = false)
         setRunningState(true)
 
         captureJob = serviceScope.launch {
@@ -166,25 +171,31 @@ class AudioCaptureService : Service() {
                 audioRecord = recorder
                 recorder.startRecording()
 
-                if (prefs.asrEngine == Prefs.ENGINE_CLOUD && prefs.groqApiKey.isNotBlank()) {
-                    runCloudGroqLoop(recorder)
-                } else {
-                    runOfflineVoskLoop(recorder)
+                when {
+                    prefs.asrEngine == Prefs.ENGINE_DEEPGRAM && prefs.deepgramApiKey.isNotBlank() -> {
+                        runDeepgramRealtimeLoop(recorder)
+                    }
+                    prefs.asrEngine == Prefs.ENGINE_CLOUD && prefs.groqApiKey.isNotBlank() -> {
+                        runCloudGroqLoop(recorder)
+                    }
+                    else -> {
+                        runOfflineVoskLoop(recorder)
+                    }
                 }
-            } catch (e: Exception) {
-                overlay.updateStatus("Lỗi: ${e.message ?: "Không xác định"}")
+            } catch (e: Throwable) {
+                overlay.updateStatus("Lỗi: ${e.message ?: e::class.java.simpleName}", isError = true)
                 overlay.updateCaption("", "Không thể chạy: ${e.message ?: "Vui lòng kiểm tra quyền & cấu hình."}")
             }
         }
     }
 
-    private suspend fun runOfflineVoskLoop(recorder: AudioRecord) {
+    private suspend fun runOfflineVoskLoop(recorder: AudioRecord) = coroutineScope {
         val sourceLang = if (prefs.sourceLang == "auto") "en" else prefs.sourceLang
         val targetLang = prefs.targetLang
-        val modelDir = VoskModelManager.findModelDir(this, sourceLang)
+        val modelDir = VoskModelManager.findModelDir(this@AudioCaptureService, sourceLang)
             ?: throw IllegalStateException("Chưa tải model Offline cho '$sourceLang'. Hãy quay lại app để tải.")
 
-        overlay.updateStatus("Offline ($sourceLang → $targetLang)")
+        overlay.updateStatus("", isError = false)
         overlay.updateCaption("", "Đang nạp model Offline...")
 
         val model = Model(modelDir.absolutePath)
@@ -194,96 +205,324 @@ class AudioCaptureService : Service() {
 
         overlay.updateCaption("", "Sẵn sàng — phát video để xem phụ đề!")
 
+        launch {
+            translator.ensureModelReady(sourceLang, targetLang) {
+                overlay.updateCaption("", "Đang tải gói dịch...")
+            }
+            overlay.updateStatus("", isError = false)
+        }
+
+        val translationQueue = Channel<Pair<String, Boolean>>(Channel.CONFLATED)
+        launch {
+            for ((text, _) in translationQueue) {
+                val translated = translator.translate(text, sourceLang, targetLang)
+                overlay.updateCaption(text, translated)
+            }
+        }
+
         val buf = ShortArray(2048)
         var lastPartial = ""
-        var lastTranslateMs = 0L
+        var lastPartialMs = 0L
 
-        while (serviceScope.isActive) {
-            val read = recorder.read(buf, 0, buf.size)
-            if (read <= 0) continue
+        try {
+            while (isActive) {
+                val read = recorder.read(buf, 0, buf.size)
+                if (read <= 0) continue
 
-            val isFinal = recognizer.acceptWaveForm(buf, read)
-            if (isFinal) {
-                val text = extractVoskText(recognizer.result, "text")
-                if (text.isNotEmpty()) {
-                    lastPartial = ""
-                    val translated = translator.translate(text, sourceLang, targetLang)
-                    overlay.updateCaption(text, translated)
-                }
-            } else {
-                val now = System.currentTimeMillis()
-                val partial = extractVoskText(recognizer.partialResult, "partial")
-                if (partial.isNotEmpty() && partial != lastPartial && (now - lastTranslateMs >= 350L)) {
-                    lastPartial = partial
-                    lastTranslateMs = now
-                    val translated = translator.translate(partial, sourceLang, targetLang)
-                    overlay.updateCaption(partial, translated)
+                val isFinal = recognizer.acceptWaveForm(buf, read)
+                if (isFinal) {
+                    val text = extractVoskText(recognizer.result, "text")
+                    if (text.isNotEmpty()) {
+                        lastPartial = ""
+                        translationQueue.trySend(text to true)
+                    }
+                } else {
+                    val now = System.currentTimeMillis()
+                    val partial = extractVoskText(recognizer.partialResult, "partial")
+                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= 300L)) {
+                        lastPartial = partial
+                        lastPartialMs = now
+                        translationQueue.trySend(partial to false)
+                    }
                 }
             }
+        } finally {
+            translationQueue.close()
         }
     }
 
-    private suspend fun runCloudGroqLoop(recorder: AudioRecord) {
-        val apiKey = prefs.groqApiKey
+    private suspend fun runDeepgramRealtimeLoop(recorder: AudioRecord) = coroutineScope {
+        val apiKey = prefs.deepgramApiKey
         val sourceLang = prefs.sourceLang
         val targetLang = prefs.targetLang
+        overlay.updateStatus("", isError = false)
+        overlay.updateCaption("", "Sẵn sàng — đang kết nối Deepgram Realtime...")
 
-        overlay.updateStatus("Cloud Groq ($sourceLang → $targetLang)")
-        overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch!")
-
-        val frameSize = 1600 // 100ms at 16kHz
-        val frameBuf = ShortArray(frameSize)
-        val chunkSamples = ArrayList<Short>(SAMPLE_RATE * 4)
-
-        var speaking = false
-        var silenceFrames = 0
-        val rmsThreshold = 320.0
-        val maxFrames = 35 // ~3.5 seconds max chunk
-        val endSilenceFrames = 7 // ~700ms pause flushes chunk
-        var currentFrames = 0
-
-        while (serviceScope.isActive) {
-            val read = recorder.read(frameBuf, 0, frameBuf.size)
-            if (read <= 0) continue
-
-            val rms = computeRms(frameBuf, read)
-            if (rms >= rmsThreshold) {
-                speaking = true
-                silenceFrames = 0
-            } else if (speaking) {
-                silenceFrames += 1
-            }
-
-            if (speaking) {
-                for (i in 0 until read) {
-                    chunkSamples.add(frameBuf[i])
+        if (sourceLang != "auto") {
+            launch {
+                translator.ensureModelReady(sourceLang, targetLang) {
+                    overlay.updateCaption("", "Đang tải gói dịch...")
                 }
-                currentFrames += 1
+                overlay.updateStatus("", isError = false)
+            }
+        }
 
-                if (silenceFrames >= endSilenceFrames || currentFrames >= maxFrames) {
-                    val pcmToSend = chunkSamples.toShortArray()
-                    chunkSamples.clear()
-                    speaking = false
-                    silenceFrames = 0
-                    currentFrames = 0
+        val translationQueue = Channel<Triple<String, String, String>>(Channel.CONFLATED)
+        launch {
+            for ((text, srcForTranslate, tgt) in translationQueue) {
+                val translated = translator.translate(text, srcForTranslate, tgt)
+                overlay.updateCaption(text, translated)
+            }
+        }
 
-                    if (pcmToSend.size >= SAMPLE_RATE / 2) {
-                        serviceScope.launch {
-                            try {
-                                val res = groqClient.transcribe(pcmToSend, SAMPLE_RATE, apiKey, sourceLang)
-                                val text = res.text.trim()
-                                if (text.isNotEmpty() && !isBlankHallucination(text)) {
-                                    val srcForTranslate = if (sourceLang == "auto") res.detectedLanguage else sourceLang
-                                    val translated = translator.translate(text, srcForTranslate, targetLang)
-                                    overlay.updateCaption(text, translated)
-                                }
-                            } catch (e: Exception) {
-                                overlay.updateStatus("Cloud lỗi: ${e.message ?: "Kiểm tra mạng/API key"}")
-                            }
+        var lastInterimMs = 0L
+        val fatalError = AtomicBoolean(false)
+        val needsReconnect = AtomicBoolean(false)
+
+        fun openClient() {
+            try {
+                deepgramClient?.close()
+            } catch (_: Exception) {}
+
+            val client = DeepgramRealtimeClient(
+                apiKey = apiKey,
+                sourceLangCode = sourceLang,
+                sampleRate = SAMPLE_RATE,
+                onConnected = {
+                    overlay.updateStatus("", isError = false)
+                    overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch realtime!")
+                },
+                onTranscript = { text, isFinal, detectedLang ->
+                    val srcForTranslate = if (sourceLang == "auto") {
+                        detectedLang ?: "en"
+                    } else {
+                        sourceLang
+                    }
+                    if (isFinal) {
+                        translationQueue.trySend(Triple(text, srcForTranslate, targetLang))
+                    } else {
+                        val now = System.currentTimeMillis()
+                        if (now - lastInterimMs >= 350L) {
+                            lastInterimMs = now
+                            translationQueue.trySend(Triple(text, srcForTranslate, targetLang))
+                        }
+                    }
+                },
+                onError = { message, fatal ->
+                    overlay.updateStatus(message, isError = true)
+                    if (fatal) {
+                        fatalError.set(true)
+                        overlay.updateCaption("", message)
+                    } else {
+                        needsReconnect.set(true)
+                    }
+                },
+                onClosed = { reason ->
+                    if (!fatalError.get()) {
+                        overlay.updateStatus("Deepgram đóng kết nối ($reason) — đang nối lại...", isError = true)
+                        needsReconnect.set(true)
+                    }
+                }
+            )
+            deepgramClient = client
+            client.connect()
+        }
+
+        openClient()
+
+        val frameBuf = ShortArray(1600) // 100ms at 16kHz
+        var silentFrames = 0
+        var keepAliveCounter = 0
+
+        try {
+            while (isActive && !fatalError.get()) {
+                val read = recorder.read(frameBuf, 0, frameBuf.size)
+                if (needsReconnect.compareAndSet(true, false)) {
+                    overlay.updateStatus("Deepgram mất kết nối — đang nối lại...", isError = true)
+                    delay(2500L)
+                    if (!isActive || fatalError.get()) break
+                    openClient()
+                }
+                if (read <= 0) continue
+
+                val rms = computeRms(frameBuf, read)
+                if (rms >= 260.0) {
+                    silentFrames = 0
+                    keepAliveCounter = 0
+                    deepgramClient?.sendPcm(frameBuf, read)
+                } else {
+                    silentFrames += 1
+                    if (silentFrames <= 12) {
+                        // Send ~1.2s trailing silence so Deepgram finalizes the utterance
+                        deepgramClient?.sendPcm(frameBuf, read)
+                    } else {
+                        keepAliveCounter += 1
+                        if (keepAliveCounter >= 50) {
+                            keepAliveCounter = 0
+                            deepgramClient?.sendKeepAlive()
                         }
                     }
                 }
             }
+        } finally {
+            translationQueue.close()
+            try {
+                deepgramClient?.close()
+            } catch (_: Exception) {}
+            deepgramClient = null
+        }
+    }
+
+    private suspend fun runCloudGroqLoop(recorder: AudioRecord) = coroutineScope {
+        val apiKey = prefs.groqApiKey
+        val sourceLang = prefs.sourceLang
+        val targetLang = prefs.targetLang
+        overlay.updateStatus("", isError = false)
+        overlay.updateCaption("", "Sẵn sàng — phát video để nghe & dịch!")
+
+        if (sourceLang != "auto") {
+            launch {
+                translator.ensureModelReady(sourceLang, targetLang) {
+                    overlay.updateCaption("", "Đang tải gói dịch...")
+                }
+                overlay.updateStatus("", isError = false)
+            }
+        }
+
+        val chunkQueue = Channel<ShortArray>(Channel.CONFLATED)
+
+        launch {
+            val cooldownUntil = mutableMapOf(
+                GroqWhisperClient.MODEL_TURBO to 0L,
+                GroqWhisperClient.MODEL_STANDARD to 0L
+            )
+            var lastReqAtMs = 0L
+            val minRequestIntervalMs = 5500L
+
+            fun pickAvailableModel(now: Long): String? {
+                if ((cooldownUntil[GroqWhisperClient.MODEL_TURBO] ?: 0L) <= now) {
+                    return GroqWhisperClient.MODEL_TURBO
+                }
+                if ((cooldownUntil[GroqWhisperClient.MODEL_STANDARD] ?: 0L) <= now) {
+                    return GroqWhisperClient.MODEL_STANDARD
+                }
+                return null
+            }
+
+            fun alternateModel(current: String): String {
+                return if (current == GroqWhisperClient.MODEL_TURBO) {
+                    GroqWhisperClient.MODEL_STANDARD
+                } else {
+                    GroqWhisperClient.MODEL_TURBO
+                }
+            }
+
+            suspend fun sendWithFallback(pcm: ShortArray, model: String): TranscriptionResult {
+                return try {
+                    groqClient.transcribe(pcm, SAMPLE_RATE, apiKey, sourceLang, model)
+                } catch (e: GroqRateLimitException) {
+                    val nowErr = System.currentTimeMillis()
+                    cooldownUntil[model] = nowErr + e.retryAfterSeconds * 1000L
+                    val alt = alternateModel(model)
+                    if ((cooldownUntil[alt] ?: 0L) <= nowErr) {
+                        overlay.updateStatus("Đang chuyển model dự phòng...", isError = true)
+                        try {
+                            groqClient.transcribe(pcm, SAMPLE_RATE, apiKey, sourceLang, alt)
+                        } catch (e2: GroqRateLimitException) {
+                            cooldownUntil[alt] = System.currentTimeMillis() + e2.retryAfterSeconds * 1000L
+                            throw e2
+                        }
+                    } else {
+                        throw e
+                    }
+                }
+            }
+
+            for (pcmToSend in chunkQueue) {
+                if (!isActive) break
+
+                var now = System.currentTimeMillis()
+                var model = pickAvailableModel(now)
+                if (model == null) {
+                    val nextAvailable = cooldownUntil.values.minOrNull() ?: now
+                    val waitMs = (nextAvailable - now).coerceAtLeast(1000L)
+                    val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                    overlay.updateStatus("Groq tạm nghỉ ${waitSec}s (tránh 429)...", isError = true)
+                    delay(waitMs)
+                    if (!isActive) break
+                    now = System.currentTimeMillis()
+                    model = pickAvailableModel(now) ?: GroqWhisperClient.MODEL_TURBO
+                }
+
+                val sinceLast = now - lastReqAtMs
+                if (lastReqAtMs > 0L && sinceLast < minRequestIntervalMs) {
+                    delay(minRequestIntervalMs - sinceLast)
+                    if (!isActive) break
+                }
+
+                lastReqAtMs = System.currentTimeMillis()
+                try {
+                    val res = sendWithFallback(pcmToSend, model)
+                    overlay.updateStatus("", isError = false)
+                    val text = res.text.trim()
+                    if (text.isNotEmpty() && !isBlankHallucination(text)) {
+                        val srcForTranslate = if (sourceLang == "auto") res.detectedLanguage else sourceLang
+                        val translated = translator.translate(text, srcForTranslate, targetLang)
+                        overlay.updateCaption(text, translated)
+                    }
+                } catch (e: GroqRateLimitException) {
+                    overlay.updateStatus("Groq 429 — tự thử lại sau ${e.retryAfterSeconds}s...", isError = true)
+                } catch (e: Exception) {
+                    overlay.updateStatus("Cloud lỗi: ${e.message ?: "Kiểm tra mạng/API key"}", isError = true)
+                }
+            }
+        }
+
+        val frameSize = 1600 // 100ms at 16kHz
+        val frameBuf = ShortArray(frameSize)
+        val chunkSamples = ArrayList<Short>(SAMPLE_RATE * 6)
+
+        var speaking = false
+        var silenceFrames = 0
+        val rmsThreshold = 450.0
+        val minSamples = SAMPLE_RATE * 2 // 2.0 seconds minimum
+        val maxFrames = 60 // ~6.0 seconds max chunk
+        val endSilenceFrames = 9 // ~900ms pause flushes chunk
+        var currentFrames = 0
+
+        try {
+            while (isActive) {
+                val read = recorder.read(frameBuf, 0, frameBuf.size)
+                if (read <= 0) continue
+
+                val rms = computeRms(frameBuf, read)
+                if (rms >= rmsThreshold) {
+                    speaking = true
+                    silenceFrames = 0
+                } else if (speaking) {
+                    silenceFrames += 1
+                }
+
+                if (speaking) {
+                    for (i in 0 until read) {
+                        chunkSamples.add(frameBuf[i])
+                    }
+                    currentFrames += 1
+
+                    val shouldFlush = (silenceFrames >= endSilenceFrames && chunkSamples.size >= minSamples) ||
+                        currentFrames >= maxFrames
+                    if (shouldFlush) {
+                        val pcmToSend = chunkSamples.toShortArray()
+                        chunkSamples.clear()
+                        speaking = false
+                        silenceFrames = 0
+                        currentFrames = 0
+                        chunkQueue.trySend(pcmToSend)
+                    }
+                }
+            }
+        } finally {
+            chunkQueue.close()
         }
     }
 
@@ -314,6 +553,11 @@ class AudioCaptureService : Service() {
     private fun stopResourcesOnly() {
         captureJob?.cancel()
         captureJob = null
+
+        try {
+            deepgramClient?.close()
+        } catch (_: Exception) {}
+        deepgramClient = null
 
         try {
             audioRecord?.stop()

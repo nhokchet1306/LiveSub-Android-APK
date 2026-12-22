@@ -25,6 +25,10 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_GROQ_API_KEY, "") ?: ""
         set(value) = sp.edit().putString(KEY_GROQ_API_KEY, value.trim()).apply()
 
+    var deepgramApiKey: String
+        get() = sp.getString(KEY_DEEPGRAM_API_KEY, "") ?: ""
+        set(value) = sp.edit().putString(KEY_DEEPGRAM_API_KEY, value.trim()).apply()
+
     var showOriginal: Boolean
         get() = sp.getBoolean(KEY_SHOW_ORIGINAL, true)
         set(value) = sp.edit().putBoolean(KEY_SHOW_ORIGINAL, value).apply()
@@ -35,7 +39,23 @@ class Prefs(context: Context) {
 
     var bgAlphaPct: Int
         get() = sp.getInt(KEY_BG_ALPHA_PCT, 80)
-        set(value) = sp.edit().putInt(KEY_BG_ALPHA_PCT, value.coerceIn(20, 95)).apply()
+        set(value) = sp.edit().putInt(KEY_BG_ALPHA_PCT, value.coerceIn(0, 100)).apply()
+
+    var overlayWidthPct: Int
+        get() = sp.getInt(KEY_OVERLAY_WIDTH_PCT, 90)
+        set(value) = sp.edit().putInt(KEY_OVERLAY_WIDTH_PCT, value.coerceIn(50, 100)).apply()
+
+    var overlayHeightDp: Int
+        get() = sp.getInt(KEY_OVERLAY_HEIGHT_DP, 0)
+        set(value) = sp.edit().putInt(KEY_OVERLAY_HEIGHT_DP, if (value <= 0) 0 else value.coerceIn(80, 320)).apply()
+
+    var textColorHex: String
+        get() = sp.getString(KEY_TEXT_COLOR, "#FFFFFF") ?: "#FFFFFF"
+        set(value) = sp.edit().putString(KEY_TEXT_COLOR, value.trim()).apply()
+
+    var bgColorHex: String
+        get() = sp.getString(KEY_BG_COLOR, "#0F172A") ?: "#0F172A"
+        set(value) = sp.edit().putString(KEY_BG_COLOR, value.trim()).apply()
 
     var overlayX: Int
         get() = sp.getInt(KEY_OVERLAY_X, 24)
@@ -50,15 +70,22 @@ class Prefs(context: Context) {
         const val AUDIO_MIC = "mic"
         const val ENGINE_OFFLINE = "offline"
         const val ENGINE_CLOUD = "cloud"
+        const val ENGINE_DEEPGRAM = "deepgram"
+        const val BG_NONE = "none"
 
         private const val KEY_SOURCE_LANG = "source_lang"
         private const val KEY_TARGET_LANG = "target_lang"
         private const val KEY_AUDIO_SOURCE = "audio_source"
         private const val KEY_ASR_ENGINE = "asr_engine"
         private const val KEY_GROQ_API_KEY = "groq_api_key"
+        private const val KEY_DEEPGRAM_API_KEY = "deepgram_api_key"
         private const val KEY_SHOW_ORIGINAL = "show_original"
         private const val KEY_FONT_SIZE_SP = "font_size_sp"
         private const val KEY_BG_ALPHA_PCT = "bg_alpha_pct"
+        private const val KEY_OVERLAY_WIDTH_PCT = "overlay_width_pct"
+        private const val KEY_OVERLAY_HEIGHT_DP = "overlay_height_dp"
+        private const val KEY_TEXT_COLOR = "overlay_text_color"
+        private const val KEY_BG_COLOR = "overlay_bg_color"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
     }

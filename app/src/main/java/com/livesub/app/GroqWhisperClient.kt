@@ -17,6 +17,11 @@ data class TranscriptionResult(
     val detectedLanguage: String
 )
 
+class GroqRateLimitException(
+    val retryAfterSeconds: Long,
+    message: String
+) : IllegalStateException(message)
+
 class GroqWhisperClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -27,7 +32,8 @@ class GroqWhisperClient {
         pcmSamples: ShortArray,
         sampleRate: Int,
         apiKey: String,
-        sourceLangCode: String
+        sourceLangCode: String,
+        model: String = MODEL_TURBO
     ): TranscriptionResult = withContext(Dispatchers.IO) {
         val wavBytes = encodePcm16ToWav(pcmSamples, sampleRate)
         val bodyBuilder = MultipartBody.Builder()
@@ -37,7 +43,7 @@ class GroqWhisperClient {
                 "chunk.wav",
                 wavBytes.toRequestBody("audio/wav".toMediaType())
             )
-            .addFormDataPart("model", "whisper-large-v3-turbo")
+            .addFormDataPart("model", model)
             .addFormDataPart("response_format", "verbose_json")
             .addFormDataPart("temperature", "0")
 
@@ -54,7 +60,20 @@ class GroqWhisperClient {
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException("Groq API lỗi HTTP ${response.code}")
+                val apiMsg = try {
+                    JSONObject(raw).optJSONObject("error")?.optString("message", "").orEmpty().trim()
+                } catch (_: Exception) {
+                    ""
+                }
+                if (response.code == 429) {
+                    val headerSec = response.header("Retry-After")?.trim()?.toDoubleOrNull()?.toLong()
+                    val msgSec = Regex("""try again in\s+(\d+(?:\.\d+)?)s""", RegexOption.IGNORE_CASE)
+                        .find(apiMsg)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toLong()
+                    val retrySec = (headerSec ?: msgSec ?: 12L).coerceIn(5L, 120L)
+                    throw GroqRateLimitException(retrySec, "Groq 429 (chờ ${retrySec}s)")
+                }
+                val suffix = if (apiMsg.isNotEmpty()) ": $apiMsg" else ""
+                throw IllegalStateException("Groq API lỗi HTTP ${response.code}$suffix")
             }
             val json = JSONObject(raw)
             val text = json.optString("text", "").trim()
@@ -92,5 +111,10 @@ class GroqWhisperClient {
             buffer.putShort(sample)
         }
         return buffer.array()
+    }
+
+    companion object {
+        const val MODEL_TURBO = "whisper-large-v3-turbo"
+        const val MODEL_STANDARD = "whisper-large-v3"
     }
 }

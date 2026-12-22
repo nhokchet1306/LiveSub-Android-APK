@@ -164,16 +164,22 @@
                     android:layout_marginTop="6dp">
 
                     <RadioButton
-                        android:id="@+id/rbOfflineVosk"
+                        android:id="@+id/rbDeepgramRealtime"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Offline — Vosk (0đ, không cần mạng)" />
+                        android:text="Cloud Realtime — Deepgram ($200 free, siêu mượt ~0.5s)" />
 
                     <RadioButton
                         android:id="@+id/rbCloudGroq"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Cloud Free — Groq Whisper (chuẩn ~95%, tự nhận ngôn ngữ)" />
+                        android:text="Cloud Free — Groq Whisper (tự nhận ngôn ngữ, đã chống 429)" />
+
+                    <RadioButton
+                        android:id="@+id/rbOfflineVosk"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Offline — Vosk (0đ, không cần mạng)" />
                 </RadioGroup>
 
                 <!-- Offline model manager -->
@@ -210,6 +216,35 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
                         android:text="@string/btn_download_model" />
+                </LinearLayout>
+
+                <!-- Cloud Deepgram Realtime API Key panel -->
+                <LinearLayout
+                    android:id="@+id/layoutDeepgramPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@color/bg_page"
+                    android:orientation="vertical"
+                    android:padding="12dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="API Key Deepgram miễn phí $200 (lấy tại console.deepgram.com, không cần thẻ):"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <EditText
+                        android:id="@+id/etDeepgramApiKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="44dp"
+                        android:layout_marginTop="6dp"
+                        android:hint="Nhập Deepgram API Key..."
+                        android:inputType="textPassword"
+                        android:maxLines="1"
+                        android:textSize="13.5sp" />
                 </LinearLayout>
 
                 <!-- Cloud Groq API Key panel -->
@@ -329,10 +364,86 @@
                     android:progress="4" />
 
                 <TextView
-                    android:id="@+id/tvBgAlphaLabel"
+                    android:id="@+id/tvWidthLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:text="Chiều rộng khung phụ đề: 90%"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12.5sp" />
+
+                <SeekBar
+                    android:id="@+id/seekOverlayWidth"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="50"
+                    android:progress="40" />
+
+                <TextView
+                    android:id="@+id/tvHeightLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Chiều cao khung phụ đề: Tự động"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12.5sp" />
+
+                <SeekBar
+                    android:id="@+id/seekOverlayHeight"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="25"
+                    android:progress="0" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Màu chữ phụ đề"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12.5sp" />
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/layoutTextColorSwatches"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Màu nền khung phụ đề"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12.5sp" />
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/layoutBgColorSwatches"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <TextView
+                    android:id="@+id/tvBgAlphaLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
                     android:text="Độ đậm nền khung phụ đề: 80%"
                     android:textColor="@color/text_secondary"
                     android:textSize="12.5sp" />
@@ -341,8 +452,8 @@
                     android:id="@+id/seekBgAlpha"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:max="75"
-                    android:progress="60" />
+                    android:max="100"
+                    android:progress="80" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -362,7 +473,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:gravity="center"
-            android:text="Kéo thả khung phụ đề nổi đến bất kỳ vị trí nào trên video."
+            android:text="Chạm vào phụ đề để hiện nút A-/A+/A文/✕ và góc kéo kích thước ◢ (tự ẩn sau 4s). Kéo thả để di chuyển vị trí."
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
     </LinearLayout>

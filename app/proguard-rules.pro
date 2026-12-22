@@ -1,6 +1,7 @@
 -keep class org.vosk.** { *; }
+-keepclassmembers class org.vosk.** { *; }
 -keep class com.sun.jna.** { *; }
--keepclassmembers class * extends com.sun.jna.Structure {
+-keepclassmembers class * extends com.sun.jna.** {
     public *;
 }
 -dontwarn java.awt.**

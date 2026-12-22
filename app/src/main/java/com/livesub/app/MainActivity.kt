@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -14,10 +16,14 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -109,6 +115,33 @@ class MainActivity : AppCompatActivity() {
         renderRunningState(AudioCaptureService.isRunning)
     }
 
+    private val textColorOptions = listOf(
+        "#FFFFFF" to "Trắng",
+        "#FDE047" to "Vàng",
+        "#38BDF8" to "Xanh dương",
+        "#4ADE80" to "Xanh lá",
+        "#F472B6" to "Hồng",
+        "#0F172A" to "Đen"
+    )
+
+    private val bgColorOptions = listOf(
+        Prefs.BG_NONE to "Không nền",
+        "#000000" to "Đen",
+        "#0F172A" to "Tối",
+        "#1E293B" to "Xám",
+        "#1E3A8A" to "Navy",
+        "#FFFFFF" to "Trắng"
+    )
+
+    private val textSwatchViews = mutableMapOf<String, View>()
+    private val bgSwatchViews = mutableMapOf<String, View>()
+    private var isSyncingAppearance = false
+
+    override fun onResume() {
+        super.onResume()
+        syncAppearanceControlsFromPrefs()
+    }
+
     override fun onStop() {
         super.onStop()
         try {
@@ -146,19 +179,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupEngineAndSourceControls() {
-        if (prefs.asrEngine == Prefs.ENGINE_CLOUD) {
-            binding.rbCloudGroq.isChecked = true
-        } else {
-            binding.rbOfflineVosk.isChecked = true
+        when (prefs.asrEngine) {
+            Prefs.ENGINE_DEEPGRAM -> binding.rbDeepgramRealtime.isChecked = true
+            Prefs.ENGINE_CLOUD -> binding.rbCloudGroq.isChecked = true
+            else -> binding.rbOfflineVosk.isChecked = true
         }
         binding.rgAsrEngine.setOnCheckedChangeListener { _, checkedId ->
-            prefs.asrEngine = if (checkedId == R.id.rbCloudGroq) {
-                Prefs.ENGINE_CLOUD
-            } else {
-                Prefs.ENGINE_OFFLINE
+            prefs.asrEngine = when (checkedId) {
+                R.id.rbDeepgramRealtime -> Prefs.ENGINE_DEEPGRAM
+                R.id.rbCloudGroq -> Prefs.ENGINE_CLOUD
+                else -> Prefs.ENGINE_OFFLINE
             }
             refreshEnginePanels()
         }
+
+        binding.etDeepgramApiKey.setText(prefs.deepgramApiKey)
+        binding.etDeepgramApiKey.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                prefs.deepgramApiKey = s?.toString().orEmpty()
+            }
+        })
 
         binding.etGroqApiKey.setText(prefs.groqApiKey)
         binding.etGroqApiKey.addTextChangedListener(object : TextWatcher {
@@ -184,16 +226,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupAppearanceControls() {
-        binding.swShowOriginal.isChecked = prefs.showOriginal
         binding.swShowOriginal.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingAppearance) return@setOnCheckedChangeListener
             prefs.showOriginal = isChecked
             notifyAppearanceChanged()
         }
 
-        binding.seekFontSize.progress = (prefs.fontSizeSp - 12).coerceIn(0, 16)
-        binding.tvFontSizeLabel.text = "Cỡ chữ phụ đề: ${prefs.fontSizeSp}sp"
         binding.seekFontSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (isSyncingAppearance) return
                 val sp = 12 + progress
                 prefs.fontSizeSp = sp
                 binding.tvFontSizeLabel.text = "Cỡ chữ phụ đề: ${sp}sp"
@@ -203,29 +244,237 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        binding.seekBgAlpha.progress = (prefs.bgAlphaPct - 20).coerceIn(0, 75)
-        binding.tvBgAlphaLabel.text = "Độ đậm nền khung phụ đề: ${prefs.bgAlphaPct}%"
-        binding.seekBgAlpha.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        binding.seekOverlayWidth.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val pct = 20 + progress
-                prefs.bgAlphaPct = pct
-                binding.tvBgAlphaLabel.text = "Độ đậm nền khung phụ đề: $pct%"
+                if (isSyncingAppearance) return
+                val pct = 50 + progress
+                prefs.overlayWidthPct = pct
+                binding.tvWidthLabel.text = "Chiều rộng khung phụ đề: $pct%"
                 notifyAppearanceChanged()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
+
+        binding.seekOverlayHeight.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (isSyncingAppearance) return
+                val dp = if (progress <= 0) 0 else (70 + progress * 10).coerceIn(80, 320)
+                prefs.overlayHeightDp = dp
+                binding.tvHeightLabel.text = formatHeightLabel(dp)
+                notifyAppearanceChanged()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        binding.seekBgAlpha.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (isSyncingAppearance) return
+                prefs.bgAlphaPct = progress
+                if (progress > 0 && prefs.bgColorHex == Prefs.BG_NONE) {
+                    prefs.bgColorHex = "#0F172A"
+                }
+                binding.tvBgAlphaLabel.text = formatBgAlphaLabel(progress)
+                updateBgSwatchHighlights()
+                notifyAppearanceChanged()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        buildTextColorSwatches()
+        buildBgColorSwatches()
+        syncAppearanceControlsFromPrefs()
+    }
+
+    private fun buildTextColorSwatches() {
+        binding.layoutTextColorSwatches.removeAllViews()
+        textSwatchViews.clear()
+        val sizePx = dpToPx(36)
+        val marginEndPx = dpToPx(10)
+
+        for ((hex, label) in textColorOptions) {
+            val v = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
+                    marginEnd = marginEndPx
+                }
+                contentDescription = label
+                setOnClickListener {
+                    prefs.textColorHex = hex
+                    updateTextSwatchHighlights()
+                    notifyAppearanceChanged()
+                }
+            }
+            binding.layoutTextColorSwatches.addView(v)
+            textSwatchViews[hex] = v
+        }
+    }
+
+    private fun buildBgColorSwatches() {
+        binding.layoutBgColorSwatches.removeAllViews()
+        bgSwatchViews.clear()
+        val marginEndPx = dpToPx(8)
+
+        for ((value, label) in bgColorOptions) {
+            val tv = TextView(this).apply {
+                layoutParams = if (value == Prefs.BG_NONE) {
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dpToPx(36)
+                    ).apply { marginEnd = marginEndPx }
+                } else {
+                    LinearLayout.LayoutParams(dpToPx(36), dpToPx(36)).apply {
+                        marginEnd = marginEndPx
+                    }
+                }
+                gravity = Gravity.CENTER
+                if (value == Prefs.BG_NONE) {
+                    text = label
+                    setPadding(dpToPx(10), 0, dpToPx(10), 0)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                }
+                contentDescription = label
+                setOnClickListener {
+                    if (value == Prefs.BG_NONE) {
+                        prefs.bgColorHex = Prefs.BG_NONE
+                        prefs.bgAlphaPct = 0
+                        isSyncingAppearance = true
+                        binding.seekBgAlpha.progress = 0
+                        binding.tvBgAlphaLabel.text = formatBgAlphaLabel(0)
+                        isSyncingAppearance = false
+                    } else {
+                        prefs.bgColorHex = value
+                        if (prefs.bgAlphaPct <= 0) {
+                            prefs.bgAlphaPct = 75
+                            isSyncingAppearance = true
+                            binding.seekBgAlpha.progress = 75
+                            binding.tvBgAlphaLabel.text = formatBgAlphaLabel(75)
+                            isSyncingAppearance = false
+                        }
+                    }
+                    updateBgSwatchHighlights()
+                    notifyAppearanceChanged()
+                }
+            }
+            binding.layoutBgColorSwatches.addView(tv)
+            bgSwatchViews[value] = tv
+        }
+    }
+
+    private fun syncAppearanceControlsFromPrefs() {
+        isSyncingAppearance = true
+        binding.swShowOriginal.isChecked = prefs.showOriginal
+
+        binding.seekFontSize.progress = (prefs.fontSizeSp - 12).coerceIn(0, 16)
+        binding.tvFontSizeLabel.text = "Cỡ chữ phụ đề: ${prefs.fontSizeSp}sp"
+
+        binding.seekOverlayWidth.progress = (prefs.overlayWidthPct - 50).coerceIn(0, 50)
+        binding.tvWidthLabel.text = "Chiều rộng khung phụ đề: ${prefs.overlayWidthPct}%"
+
+        val hDp = prefs.overlayHeightDp
+        val hProgress = if (hDp <= 0) 0 else ((hDp - 70) / 10).coerceIn(1, 25)
+        binding.seekOverlayHeight.progress = hProgress
+        binding.tvHeightLabel.text = formatHeightLabel(hDp)
+
+        binding.seekBgAlpha.progress = prefs.bgAlphaPct.coerceIn(0, 100)
+        binding.tvBgAlphaLabel.text = formatBgAlphaLabel(prefs.bgAlphaPct)
+
+        updateTextSwatchHighlights()
+        updateBgSwatchHighlights()
+        isSyncingAppearance = false
+    }
+
+    private fun updateTextSwatchHighlights() {
+        val selected = prefs.textColorHex.uppercase()
+        for ((hex, view) in textSwatchViews) {
+            val isSelected = hex.uppercase() == selected
+            val color = parseColorSafe(hex, Color.WHITE)
+            view.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color)
+                val strokeWidth = if (isSelected) dpToPx(3) else dpToPx(1)
+                val strokeColor = if (isSelected) {
+                    ContextCompat.getColor(this@MainActivity, R.color.primary)
+                } else {
+                    Color.parseColor("#CBD5E1")
+                }
+                setStroke(strokeWidth, strokeColor)
+            }
+        }
+    }
+
+    private fun updateBgSwatchHighlights() {
+        val isNoBg = prefs.bgColorHex == Prefs.BG_NONE || prefs.bgAlphaPct <= 0
+        for ((value, view) in bgSwatchViews) {
+            val tv = view as? TextView
+            if (value == Prefs.BG_NONE) {
+                val strokeWidth = if (isNoBg) dpToPx(2) else dpToPx(1)
+                val strokeColor = if (isNoBg) {
+                    ContextCompat.getColor(this@MainActivity, R.color.primary)
+                } else {
+                    Color.parseColor("#CBD5E1")
+                }
+                view.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpToPx(18).toFloat()
+                    setColor(if (isNoBg) Color.parseColor("#EFF6FF") else Color.parseColor("#F1F5F9"))
+                    setStroke(strokeWidth, strokeColor)
+                }
+                tv?.setTextColor(
+                    if (isNoBg) ContextCompat.getColor(this@MainActivity, R.color.primary)
+                    else ContextCompat.getColor(this@MainActivity, R.color.text_secondary)
+                )
+            } else {
+                val isSelected = !isNoBg && value.uppercase() == prefs.bgColorHex.uppercase()
+                val color = parseColorSafe(value, Color.rgb(15, 23, 42))
+                view.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(color)
+                    val strokeWidth = if (isSelected) dpToPx(3) else dpToPx(1)
+                    val strokeColor = if (isSelected) {
+                        ContextCompat.getColor(this@MainActivity, R.color.primary)
+                    } else {
+                        Color.parseColor("#CBD5E1")
+                    }
+                    setStroke(strokeWidth, strokeColor)
+                }
+            }
+        }
+    }
+
+    private fun formatHeightLabel(dp: Int): String {
+        return if (dp <= 0) "Chiều cao khung phụ đề: Tự động" else "Chiều cao khung phụ đề: ${dp}dp"
+    }
+
+    private fun formatBgAlphaLabel(pct: Int): String {
+        return if (pct <= 0) "Độ đậm nền khung phụ đề: 0% (Không nền)" else "Độ đậm nền khung phụ đề: $pct%"
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, dp.toFloat(), resources.displayMetrics
+        ).toInt()
+    }
+
+    private fun parseColorSafe(hex: String, fallback: Int): Int {
+        return try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            fallback
+        }
     }
 
     private fun refreshEnginePanels() {
-        val isCloud = prefs.asrEngine == Prefs.ENGINE_CLOUD
-        binding.layoutCloudPanel.visibility = if (isCloud) View.VISIBLE else View.GONE
-        binding.layoutOfflinePanel.visibility = if (isCloud) View.GONE else View.VISIBLE
-        if (!isCloud) refreshOfflineModelStatus()
+        val engine = prefs.asrEngine
+        binding.layoutDeepgramPanel.visibility = if (engine == Prefs.ENGINE_DEEPGRAM) View.VISIBLE else View.GONE
+        binding.layoutCloudPanel.visibility = if (engine == Prefs.ENGINE_CLOUD) View.VISIBLE else View.GONE
+        binding.layoutOfflinePanel.visibility = if (engine == Prefs.ENGINE_OFFLINE) View.VISIBLE else View.GONE
+        if (engine == Prefs.ENGINE_OFFLINE) refreshOfflineModelStatus()
     }
 
     private fun refreshOfflineModelStatus() {
-        if (prefs.asrEngine == Prefs.ENGINE_CLOUD) return
+        if (prefs.asrEngine != Prefs.ENGINE_OFFLINE) return
         val effectiveCode = if (prefs.sourceLang == "auto") "en" else prefs.sourceLang
         val lang = LangCatalog.findByCode(effectiveCode)
         val ready = VoskModelManager.isDownloaded(this, lang.code)
@@ -270,16 +519,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCaptureFlow() {
-        if (prefs.asrEngine == Prefs.ENGINE_CLOUD) {
-            if (prefs.groqApiKey.isBlank()) {
-                toast("Vui lòng nhập Groq API Key miễn phí hoặc chuyển sang chế độ Offline (Vosk).")
-                return
+        when (prefs.asrEngine) {
+            Prefs.ENGINE_DEEPGRAM -> {
+                if (prefs.deepgramApiKey.isBlank()) {
+                    toast("Vui lòng nhập Deepgram API Key ($200 free tại console.deepgram.com).")
+                    return
+                }
             }
-        } else {
-            val effectiveCode = if (prefs.sourceLang == "auto") "en" else prefs.sourceLang
-            if (!VoskModelManager.isDownloaded(this, effectiveCode)) {
-                toast("Vui lòng bấm 'Tải model Offline' trước khi bắt đầu!")
-                return
+            Prefs.ENGINE_CLOUD -> {
+                if (prefs.groqApiKey.isBlank()) {
+                    toast("Vui lòng nhập Groq API Key miễn phí hoặc chuyển sang Deepgram/Offline.")
+                    return
+                }
+            }
+            else -> {
+                val effectiveCode = if (prefs.sourceLang == "auto") "en" else prefs.sourceLang
+                if (!VoskModelManager.isDownloaded(this, effectiveCode)) {
+                    toast("Vui lòng bấm 'Tải model Offline' trước khi bắt đầu!")
+                    return
+                }
             }
         }
 
