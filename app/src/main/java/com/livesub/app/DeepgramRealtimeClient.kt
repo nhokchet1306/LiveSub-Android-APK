@@ -42,7 +42,7 @@ class DeepgramRealtimeClient(
             "&interim_results=true" +
             "&punctuate=true" +
             "&smart_format=true" +
-            "&endpointing=900"
+            "&endpointing=450"
 
         val url = if (sourceLangCode == "auto") {
             "$baseUrl&model=nova-3&language=multi"

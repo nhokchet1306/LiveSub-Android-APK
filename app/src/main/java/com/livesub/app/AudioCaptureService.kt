@@ -265,18 +265,23 @@ class AudioCaptureService : Service() {
 
                 val processed = if (rms >= 20.0 && rms < 1400.0) boostQuietAudio(buf, read, rms) else buf
                 val isFinal = recognizer.acceptWaveForm(processed, processed.size.coerceAtMost(read))
+                val profile = currentSpeedProfile()
                 if (isFinal) {
                     val text = extractVoskText(recognizer.result, "text")
                     if (text.isNotEmpty()) {
                         val now = System.currentTimeMillis()
-                        if (sentenceEnded || (lastActivityMs > 0L && now - lastActivityMs >= 1800L) || committedSentence.length >= 120) {
+                        if (sentenceEnded || (lastActivityMs > 0L && now - lastActivityMs >= profile.pauseResetMs)) {
                             committedSentence = ""
                             sentenceEnded = false
                         }
                         lastActivityMs = now
-                        committedSentence = joinSpeechParts(committedSentence, text, sourceLang)
+                        committedSentence = trimToSlidingWindow(
+                            joinSpeechParts(committedSentence, text, sourceLang),
+                            profile.maxWindowChars,
+                            sourceLang
+                        )
                         val fullText = committedSentence
-                        if (endsWithSentencePunctuation(fullText) || fullText.length >= 55) {
+                        if (endsWithSentencePunctuation(fullText) && fullText.length >= profile.minEndChars) {
                             sentenceEnded = true
                         }
                         lastPartial = ""
@@ -288,14 +293,18 @@ class AudioCaptureService : Service() {
                 } else {
                     val now = System.currentTimeMillis()
                     val partial = extractVoskText(recognizer.partialResult, "partial")
-                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= 500L)) {
-                        if (sentenceEnded || (lastActivityMs > 0L && now - lastActivityMs >= 1800L) || committedSentence.length >= 120) {
+                    if (partial.isNotEmpty() && partial != lastPartial && (now - lastPartialMs >= profile.interimMs)) {
+                        if (sentenceEnded || (lastActivityMs > 0L && now - lastActivityMs >= profile.pauseResetMs)) {
                             committedSentence = ""
                             sentenceEnded = false
                         }
                         lastActivityMs = now
-                        val combined = joinSpeechParts(committedSentence, partial, sourceLang)
-                        if (combined.length >= 3) {
+                        val combined = trimToSlidingWindow(
+                            joinSpeechParts(committedSentence, partial, sourceLang),
+                            profile.maxWindowChars,
+                            sourceLang
+                        )
+                        if (combined.length >= 2) {
                             lastPartial = partial
                             lastPartialMs = now
                             if (!translator.isModelReady(sourceLang, targetLang)) {
@@ -359,14 +368,14 @@ class AudioCaptureService : Service() {
                 onTranscript = { text, isFinal, speechFinal, detectedLang ->
                     synchronized(sentenceLock) {
                         val now = System.currentTimeMillis()
+                        val profile = currentSpeedProfile()
                         val srcForTranslate = if (sourceLang == "auto") {
                             detectedLang ?: "en"
                         } else {
                             sourceLang
                         }
                         if (sentenceEnded ||
-                            (lastTranscriptMs > 0L && now - lastTranscriptMs >= 1800L) ||
-                            committedSentence.length >= 130
+                            (lastTranscriptMs > 0L && now - lastTranscriptMs >= profile.pauseResetMs)
                         ) {
                             committedSentence = ""
                             sentenceEnded = false
@@ -374,12 +383,15 @@ class AudioCaptureService : Service() {
                         lastTranscriptMs = now
 
                         if (isFinal || speechFinal) {
-                            committedSentence = joinSpeechParts(committedSentence, text, srcForTranslate)
+                            committedSentence = trimToSlidingWindow(
+                                joinSpeechParts(committedSentence, text, srcForTranslate),
+                                profile.maxWindowChars,
+                                srcForTranslate
+                            )
                             val fullText = committedSentence
                             val hasPunct = endsWithSentencePunctuation(fullText)
-                            if ((speechFinal && (hasPunct || fullText.length >= 45)) ||
-                                (hasPunct && fullText.length >= 25) ||
-                                fullText.length >= 130
+                            if ((speechFinal && (hasPunct || fullText.length >= profile.minEndChars)) ||
+                                (hasPunct && fullText.length >= profile.minEndChars)
                             ) {
                                 sentenceEnded = true
                             }
@@ -387,9 +399,13 @@ class AudioCaptureService : Service() {
                                 overlay.updateCaption(fullText, fullText)
                             }
                             translationQueue.trySend(Triple(fullText, srcForTranslate, targetLang))
-                        } else if (now - lastInterimMs >= 500L && (committedSentence.isNotEmpty() || text.length >= 3)) {
+                        } else if (now - lastInterimMs >= profile.interimMs && (committedSentence.isNotEmpty() || text.length >= 2)) {
                             lastInterimMs = now
-                            val combined = joinSpeechParts(committedSentence, text, srcForTranslate)
+                            val combined = trimToSlidingWindow(
+                                joinSpeechParts(committedSentence, text, srcForTranslate),
+                                profile.maxWindowChars,
+                                srcForTranslate
+                            )
                             if (!translator.isModelReady(srcForTranslate, targetLang)) {
                                 overlay.updateCaption(combined, combined)
                             }
@@ -602,15 +618,18 @@ class AudioCaptureService : Service() {
         var heardAudioYet = false
         var zeroAudioFrames = 0
         val rmsThreshold = if (useInternal) 45.0 else 200.0
-        val minSamples = (SAMPLE_RATE * 1.8).toInt()
-        val maxFrames = 50 // ~5.0 seconds max chunk
-        val endSilenceFrames = 9 // ~900ms pause flushes chunk
         var currentFrames = 0
 
         try {
             while (isActive) {
                 val read = recorder.read(frameBuf, 0, frameBuf.size)
                 if (read <= 0) continue
+
+                val (minSamples, maxFrames, endSilenceFrames) = when (prefs.captionSpeed) {
+                    Prefs.SPEED_FAST -> Triple((SAMPLE_RATE * 1.0).toInt(), 30, 6)
+                    Prefs.SPEED_FULL -> Triple((SAMPLE_RATE * 2.0).toInt(), 55, 10)
+                    else -> Triple((SAMPLE_RATE * 1.4).toInt(), 40, 7)
+                }
 
                 val rms = computeRms(frameBuf, read)
                 if (useInternal && !heardAudioYet && rms < 5.0) {
@@ -687,6 +706,68 @@ class AudioCaptureService : Service() {
             out[i] = boosted.toShort()
         }
         return out
+    }
+
+    private data class SpeedProfile(
+        val interimMs: Long,
+        val maxWindowChars: Int,
+        val pauseResetMs: Long,
+        val minEndChars: Int
+    )
+
+    private fun currentSpeedProfile(): SpeedProfile {
+        return when (prefs.captionSpeed) {
+            Prefs.SPEED_FAST -> SpeedProfile(
+                interimMs = 180L,
+                maxWindowChars = 52,
+                pauseResetMs = 800L,
+                minEndChars = 14
+            )
+            Prefs.SPEED_FULL -> SpeedProfile(
+                interimMs = 450L,
+                maxWindowChars = 120,
+                pauseResetMs = 1600L,
+                minEndChars = 35
+            )
+            else -> SpeedProfile(
+                interimMs = 250L,
+                maxWindowChars = 76,
+                pauseResetMs = 1000L,
+                minEndChars = 20
+            )
+        }
+    }
+
+    private fun trimToSlidingWindow(text: String, maxChars: Int, langCode: String): String {
+        val clean = text.trim()
+        if (clean.length <= maxChars) return clean
+
+        val tail = clean.substring(clean.length - maxChars)
+        val halfLen = maxChars / 2
+
+        // Prefer trimming cleanly right after a sentence/clause break in the first half
+        var breakIdx = -1
+        for (i in 0 until halfLen.coerceAtMost(tail.length)) {
+            val c = tail[i]
+            if (c == '.' || c == '!' || c == '?' || c == '。' || c == '！' || c == '？' ||
+                c == ',' || c == '，' || c == ';' || c == '；'
+            ) {
+                breakIdx = i + 1
+            }
+        }
+        if (breakIdx > 0 && tail.length - breakIdx >= maxChars / 3) {
+            return tail.substring(breakIdx).trim()
+        }
+
+        // For spaced languages, avoid starting mid-word
+        if (langCode != "zh" && langCode != "ja") {
+            val spaceIdx = tail.indexOf(' ')
+            if (spaceIdx in 1 until halfLen) {
+                return tail.substring(spaceIdx + 1).trim()
+            }
+        }
+
+        return tail.trim()
     }
 
     private fun joinSpeechParts(existing: String, addition: String, langCode: String): String {

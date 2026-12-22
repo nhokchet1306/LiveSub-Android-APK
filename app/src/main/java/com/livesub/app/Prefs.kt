@@ -65,6 +65,10 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_TEXT_ALIGN, ALIGN_CENTER) ?: ALIGN_CENTER
         set(value) = sp.edit().putString(KEY_TEXT_ALIGN, value.trim()).apply()
 
+    var captionSpeed: String
+        get() = sp.getString(KEY_CAPTION_SPEED, SPEED_BALANCED) ?: SPEED_BALANCED
+        set(value) = sp.edit().putString(KEY_CAPTION_SPEED, value.trim()).apply()
+
     var overlayX: Int
         get() = sp.getInt(KEY_OVERLAY_X, 24)
         set(value) = sp.edit().putInt(KEY_OVERLAY_X, value).apply()
@@ -83,6 +87,9 @@ class Prefs(context: Context) {
         const val ALIGN_LEFT = "left"
         const val ALIGN_CENTER = "center"
         const val ALIGN_RIGHT = "right"
+        const val SPEED_FAST = "fast"
+        const val SPEED_BALANCED = "balanced"
+        const val SPEED_FULL = "full"
 
         private const val KEY_SOURCE_LANG = "source_lang"
         private const val KEY_TARGET_LANG = "target_lang"
@@ -99,6 +106,7 @@ class Prefs(context: Context) {
         private const val KEY_TEXT_COLOR = "overlay_text_color"
         private const val KEY_BG_COLOR = "overlay_bg_color"
         private const val KEY_TEXT_ALIGN = "overlay_text_align"
+        private const val KEY_CAPTION_SPEED = "overlay_caption_speed"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
     }

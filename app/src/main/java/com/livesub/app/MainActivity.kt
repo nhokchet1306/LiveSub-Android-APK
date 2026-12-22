@@ -259,6 +259,19 @@ class MainActivity : AppCompatActivity() {
             notifyAppearanceChanged()
         }
 
+        binding.btnSpeedFast.setOnClickListener {
+            prefs.captionSpeed = Prefs.SPEED_FAST
+            updateModeAndAlignPills()
+        }
+        binding.btnSpeedBalanced.setOnClickListener {
+            prefs.captionSpeed = Prefs.SPEED_BALANCED
+            updateModeAndAlignPills()
+        }
+        binding.btnSpeedFull.setOnClickListener {
+            prefs.captionSpeed = Prefs.SPEED_FULL
+            updateModeAndAlignPills()
+        }
+
         binding.seekFontSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (isSyncingAppearance) return
@@ -419,6 +432,9 @@ class MainActivity : AppCompatActivity() {
         styleTogglePill(binding.btnAlignLeft, prefs.textAlign == Prefs.ALIGN_LEFT)
         styleTogglePill(binding.btnAlignCenter, prefs.textAlign != Prefs.ALIGN_LEFT && prefs.textAlign != Prefs.ALIGN_RIGHT)
         styleTogglePill(binding.btnAlignRight, prefs.textAlign == Prefs.ALIGN_RIGHT)
+        styleTogglePill(binding.btnSpeedFast, prefs.captionSpeed == Prefs.SPEED_FAST)
+        styleTogglePill(binding.btnSpeedBalanced, prefs.captionSpeed != Prefs.SPEED_FAST && prefs.captionSpeed != Prefs.SPEED_FULL)
+        styleTogglePill(binding.btnSpeedFull, prefs.captionSpeed == Prefs.SPEED_FULL)
     }
 
     private fun styleTogglePill(tv: TextView, selected: Boolean) {
